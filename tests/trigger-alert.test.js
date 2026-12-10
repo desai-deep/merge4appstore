@@ -20,7 +20,9 @@ function fixture() {
   const calls = [];
   const github = {
     repo: 'owner/ios',
-    getPullRequestHead: () => intent.commitSha,
+    getPullRequestSource: () => ({
+      state: 'OPEN', headRefOid: intent.commitSha, headRefName: intent.branch, isCrossRepository: false,
+    }),
     getBranchHead: () => intent.commitSha,
     repositoryIssuesEnabled: () => true,
     upsertPRComment: (...args) => { calls.push(['comment', ...args]); return 'updated'; },

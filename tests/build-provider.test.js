@@ -314,17 +314,88 @@ test('falls back to the source branch when Apple rejects a manual pull-request b
   assert.equal(result.runId, 'run-fallback');
 });
 
-test('reports a transient error when Apple has not mirrored the pull request', async () => {
+test('builds the source branch when Apple has not indexed the GitHub PR', async () => {
+  const pullIntent = { ...intent(), pullRequest: '195', rebuildAfter: '2026-12-09T22:00:00Z' };
+  const starts = [];
+  const provider = new XcodeCloudBuildProvider({
+    getWorkflowPullRequest: async () => null,
+    getWorkflowBranchReference: async () => ({ id: 'branch-ref' }),
+    getWorkflowRunStatus: async (...args) => {
+      assert.deepEqual(args, [
+        pullIntent.workflowId, pullIntent.commitSha, pullIntent.branch,
+        '195', null, 'branch-ref', { createdAfter: pullIntent.rebuildAfter },
+      ]);
+      return { found: false };
+    },
+    startWorkflowBuild: async (...args) => {
+      starts.push(args);
+      return { runId: 'run-fallback', number: 786, executionProgress: 'PENDING' };
+    },
+  });
+
+  const preview = await provider.trigger(pullIntent, { dryRun: true });
+  assert.equal(preview.sourceReferenceId, 'branch-ref');
+  assert.equal(preview.action, 'would_start');
+  assert.equal(starts.length, 0);
+
+  const result = await provider.trigger(pullIntent);
+  assert.deepEqual(starts, [['workflow-pr', 'branch-ref', { pullRequestId: null }]]);
+  assert.equal(result.source, 'branch_fallback');
+  assert.equal(result.action, 'started');
+  assert.equal(result.runId, 'run-fallback');
+  assert.equal(pullIntent.pullRequest, '195');
+});
+
+test('requires a branch when neither Apple source relationship is available', async () => {
   const provider = new XcodeCloudBuildProvider({
     getWorkflowRunStatus: async () => ({ found: false }),
     getWorkflowPullRequest: async () => null,
-    getWorkflowBranchReference: async () => ({ id: 'branch-ref' }),
+    getWorkflowBranchReference: async () => null,
+    startWorkflowBuild: async () => assert.fail('must not start without a source'),
   });
 
-  await assert.rejects(
-    provider.trigger({ ...intent(), pullRequest: '49' }),
-    error => error.code === 'SOURCE_PULL_REQUEST_NOT_FOUND',
-  );
+  for (const dryRun of [false, true]) {
+    await assert.rejects(
+      provider.trigger({ ...intent(), pullRequest: '195' }, { dryRun }),
+      error => error.code === 'SOURCE_REFERENCE_NOT_FOUND' && error.beforeBuildStart === true,
+    );
+  }
+});
+
+test('missing Apple PR does not bypass existing or uncertain run protection', async () => {
+  const cases = [
+    { status: { found: true, runId: 'existing' }, action: 'existing' },
+    { status: { unknownActiveBranchRun: { runId: 'branch-pending' } }, action: 'waiting' },
+    { status: { unknownActivePullRequestRun: { runId: 'pr-pending' } }, action: 'waiting' },
+    { status: { uncertainActiveBranchRun: { runId: 'branch-unknown' } }, error: true },
+    { status: { uncertainActivePullRequestRun: { runId: 'pr-unknown' } }, error: true },
+  ];
+  for (const scenario of cases) {
+    const provider = new XcodeCloudBuildProvider({
+      getWorkflowPullRequest: async () => null,
+      getWorkflowBranchReference: async () => ({ id: 'branch-ref' }),
+      getWorkflowRunStatus: async () => scenario.status,
+      startWorkflowBuild: async () => assert.fail('must not duplicate an existing or uncertain build'),
+    });
+    const pending = provider.trigger({ ...intent(), pullRequest: '195' });
+    if (scenario.error) {
+      await assert.rejects(pending, error => error.code === 'SOURCE_ACTIVE_RUN_UNCERTAIN'
+        && error.beforeBuildStart === true);
+    } else {
+      assert.equal((await pending).action, scenario.action);
+    }
+  }
+});
+
+test('does not mask Apple PR lookup errors with a branch fallback', async () => {
+  const failure = Object.assign(new Error('Apple unavailable'), { statusCode: 503 });
+  const provider = new XcodeCloudBuildProvider({
+    getWorkflowPullRequest: async () => { throw failure; },
+    getWorkflowBranchReference: async () => assert.fail('must propagate lookup errors'),
+    startWorkflowBuild: async () => assert.fail('must not start after a lookup error'),
+  });
+  await assert.rejects(provider.trigger({ ...intent(), pullRequest: '195' }),
+    error => error === failure && error.beforeBuildStart === true);
 });
 
 test('creates a normalized intent from GitHub event environment values', () => {
@@ -379,9 +450,9 @@ test('verifies a pull request head before triggering', async () => {
     },
   };
   const github = {
-    getPullRequestHead: prNumber => {
+    getPullRequestSource: prNumber => {
       assert.equal(prNumber, '49');
-      return pullIntent.commitSha;
+      return { state: 'OPEN', headRefOid: pullIntent.commitSha, headRefName: pullIntent.branch, isCrossRepository: false };
     },
   };
 
