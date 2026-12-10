@@ -380,13 +380,13 @@ Request Changes** condition with **Manual Start**, enable its **Pull Request**
 option, and select the allowed source and target branches. This keeps the
 workflow API-startable without Apple also reacting directly to Git events.
 Branch-based beta and production workflows use **Manual Start - Branch**.
-Pull-request workflows use **Manual Start - Branch, Pull Request**. If Apple has
-not indexed a GitHub PR yet, the managed trigger uses the available source branch
-instead. It also falls back to the branch when Apple rejects a PR start with
-HTTP 409. Both paths retain the GitHub PR identity for duplicate detection and
-trigger-alert recovery; the preparation endpoint recovers the open PR by commit.
-If neither Apple source relationship is available, the trigger remains retryable.
-API lookup failures still propagate rather than starting an unverified fallback.
+Pull-request workflows use **Manual Start - Branch, Pull Request**. For an open
+PR from the workflow repository, the managed trigger can build the source branch
+when Apple has yet to index the PR or rejects a PR start with HTTP 409. The
+trigger retains the GitHub PR identity for duplicate detection and alert recovery.
+The preparation endpoint recovers the open PR by commit. Fork PRs require an
+Apple PR relationship. The trigger retries missing sources and propagates API
+lookup errors.
 
 ### 4. Schedule (cron)
 

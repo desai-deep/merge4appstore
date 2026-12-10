@@ -450,9 +450,9 @@ test('verifies a pull request head before triggering', async () => {
     },
   };
   const github = {
-    getPullRequestHead: prNumber => {
+    getPullRequestSource: prNumber => {
       assert.equal(prNumber, '49');
-      return pullIntent.commitSha;
+      return { state: 'OPEN', headRefOid: pullIntent.commitSha, headRefName: pullIntent.branch, isCrossRepository: false };
     },
   };
 

@@ -653,6 +653,41 @@ test('resolves an open Apple SCM pull request for a workflow', async () => {
   });
 });
 
+test('looks for Apple PRs and branch references beyond the first page', async () => {
+  const asc = createASCWithVersions({ data: [] });
+  asc.getWorkflowRepository = async () => ({ data: { id: 'repo' } });
+  const pr = { id: 'apple-pr', attributes: { number: 49, isClosed: false } };
+  const branch = { id: 'apple-branch', attributes: { kind: 'BRANCH', name: 'feature' } };
+  asc.request = async endpoint => {
+    const path = endpoint.split('?')[0];
+    if (endpoint.endsWith('?limit=200')) {
+      return { data: [], links: { next: `https://api.appstoreconnect.apple.com/v1${path}?cursor=2` } };
+    }
+    assert.equal(endpoint, `${path}?cursor=2`);
+    return { data: [path.endsWith('/pullRequests') ? pr : branch] };
+  };
+  assert.equal((await asc.getWorkflowPullRequest('workflow', '49')).id, 'apple-pr');
+  assert.equal((await asc.getWorkflowBranchReference('workflow', 'feature')).id, 'apple-branch');
+  assert.equal(await asc.getWorkflowPullRequest('workflow', '50'), null);
+});
+
+test('incomplete Apple SCM lookups propagate errors before a fallback', async () => {
+  const asc = createASCWithVersions({ data: [] });
+  asc.getWorkflowRepository = async () => ({ data: { id: 'repo' } });
+  const lookup = () => asc.getWorkflowPullRequest('workflow', '49');
+  asc.request = async () => ({});
+  await assert.rejects(lookup(), /Invalid Apple SCM/);
+  asc.request = async () => ({ data: [], links: { next: '?limit=200' } });
+  await assert.rejects(lookup(), /repeated a page/);
+  asc.request = async () => ({ data: [], links: { next: '/v1/scmRepositories/other/pullRequests' } });
+  await assert.rejects(lookup(), /Invalid Apple SCM pagination/);
+  asc.request = async endpoint => {
+    if (endpoint.endsWith('?cursor=2')) throw new Error('Apple unavailable');
+    return { data: [], links: { next: '?cursor=2' } };
+  };
+  await assert.rejects(lookup(), /Apple unavailable/);
+});
+
 test('starts a clean workflow build for an Apple SCM pull request', async () => {
   const asc = createASCWithVersions({ data: [] });
   let request = null;
@@ -2004,4 +2039,16 @@ test('does not reuse another PR run with the same commit but allows exact branch
   assert.equal((await lookup()).runId, 'other-pr');
   run.relationships.sourceBranchOrTag.data.id = 'other-branch';
   assert.equal((await lookup()).found, false);
+});
+
+test('an active run of the requested commit with missing source identity holds the branch fallback', async () => {
+  const asc = createASCWithVersions({ data: [] });
+  const attributes = { sourceCommit: 'head', isPullRequestBuild: true, executionProgress: 'RUNNING' };
+  asc.getBuildRuns = async () => ({ data: [{ id: 'active', attributes }] });
+  const lookup = () => asc.getWorkflowRunStatus('workflow', 'head', 'feature', '49', null, 'branch-feature');
+  assert.equal((await lookup()).uncertainActivePullRequestRun.runId, 'active');
+  attributes.isPullRequestBuild = false;
+  assert.equal((await lookup()).uncertainActiveBranchRun.runId, 'active');
+  attributes.sourceCommit = 'different';
+  assert.deepEqual(await lookup(), { found: false, unknownActiveBranchRun: null });
 });
