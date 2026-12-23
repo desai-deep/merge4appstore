@@ -67,6 +67,7 @@ function createASC(overrides = {}) {
 
 function createGitHub(overrides = {}) {
   return {
+    getReleaseTagCommit: async () => null,
     findPRFromCommit: () => 123,
     getPRDetails: () => ({ title: 'Release build' }),
     extractReleaseNotes: () => 'Release build',
@@ -304,6 +305,7 @@ test('reconstructs version state from observed App Review and live release state
         buildNumber: '161',
         state: 'IN_REVIEW',
       }),
+      getBuildSource: async () => ({ found: true, commitSha: 'a'.repeat(40) }),
       getLiveProductionBuild: async () => ({
         live: true,
         version: '1.1',
@@ -890,4 +892,109 @@ test('unverifiable live source cannot approve another preview submission', async
     getBuildSource: async () => ({ found: false }),
   });
   await assert.rejects(runDeployCheck(asc, promotionGitHub(), false, { productionPullRequests: true }), /Could not verify the live production source/);
+});
+
+const releasedSha = 'a'.repeat(40);
+const liveBuild = { live: true, version: '1.8', buildNumber: '360', buildId: 'live-360' };
+
+test('expired Xcode Cloud history cannot rebuild the released PR or submit a duplicate', async () => {
+  await withTriggerRecovery(async () => {
+    const calls = [];
+    const asc = createASC({
+      getLiveProductionBuild: async () => liveBuild,
+      getWorkflowRunStatus: async () => { calls.push('history'); return { found: false }; },
+      startWorkflowBuild: async () => { calls.push('started'); return { number: 366 }; },
+      getTestFlightReadyBuilds: async () => { calls.push('candidates'); return []; },
+      getBuildSource: async () => assert.fail('the tag survives Xcode Cloud history expiry'),
+    });
+    const github = createGitHub({
+      getProductionHead: () => releasedSha,
+      getReleaseTagCommit: async tag => { calls.push(tag); return releasedSha; },
+    });
+    const releases = [];
+    const options = { onVersionReleased: release => releases.push(release) };
+    await runDeployCheck(asc, github, false, options);
+    await runDeployCheck(asc, github, true, options);
+    assert.deepEqual(calls, ['v1.8-360', 'v1.8-360']);
+    assert.deepEqual(releases, [{ version: '1.8', buildId: 'live-360' }]);
+  });
+});
+
+test('a different build of the live commit cannot be submitted even on a metadata retry', async () => {
+  await withWorkflowId('workflow-1', async () => {
+    for (const reconcileMetadata of [false, true]) {
+      const calls = [];
+      const asc = createASC({
+        getLiveProductionBuild: async () => liveBuild,
+        getTestFlightReadyBuilds: async () => [
+          { buildId: 'duplicate', version: '1.9', buildNumber: '366' },
+          { buildId: 'older', version: '1.9', buildNumber: '365' },
+        ],
+        getBuildSource: async id => {
+          calls.push(id);
+          return { found: true, workflowId: 'workflow-1', commitSha: releasedSha };
+        },
+        selectBuildForVersion: async () => calls.push('selected'),
+        submitForReview: async () => calls.push('submitted'),
+      });
+      const github = createGitHub({ getReleaseTagCommit: async () => releasedSha });
+      await runDeployCheck(asc, github, false, { reconcileMetadata });
+      assert.deepEqual(calls, ['duplicate']);
+    }
+  });
+});
+
+test('without a tag, only an exact build ID may establish the live source', async () => {
+  await withTriggerRecovery(async () => {
+    for (const source of [{ found: true, commitSha: releasedSha }, { found: false }, { found: true, commitSha: 'short' }]) {
+      const calls = [];
+      const asc = createASC({
+        getLiveProductionBuild: async () => liveBuild,
+        getBuildSource: async (...args) => { calls.push(args); return source; },
+        getWorkflowRunStatus: async () => assert.fail('must not start recovery'),
+        getTestFlightReadyBuilds: async () => assert.fail('must not evaluate candidates'),
+      });
+      await runDeployCheck(asc, createGitHub({ getProductionHead: () => releasedSha }), false);
+      assert.deepEqual(calls, [['live-360']]);
+    }
+  });
+});
+
+test('a failed release lookup is never taken as permission to build', async () => {
+  await withTriggerRecovery(async () => {
+    const asc = createASC({
+      getLiveProductionBuild: async () => liveBuild,
+      startWorkflowBuild: async () => assert.fail('unexpected production build'),
+    });
+    const github = createGitHub({
+      getProductionHead: () => releasedSha,
+      getReleaseTagCommit: async () => { throw new Error('GitHub unavailable'); },
+    });
+    await assert.rejects(runDeployCheck(asc, github, false), /GitHub unavailable/);
+  });
+});
+
+test('a new merge can still recover and submit after withdrawal of a duplicate', async () => {
+  await withTriggerRecovery(async () => {
+    const nextSha = 'b'.repeat(40);
+    const calls = [];
+    const asc = createASC({
+      getLiveProductionBuild: async () => liveBuild,
+      getWorkflowRunStatus: async () => calls.length
+        ? { found: true, executionProgress: 'COMPLETE', completionStatus: 'SUCCEEDED' }
+        : { found: false },
+      startWorkflowBuild: async () => { calls.push('started'); return { number: 367 }; },
+      checkRejectedVersion: async () => ({
+        rejected: true, version: '1.9', versionId: 'v19', buildNumber: '366', state: 'DEVELOPER_REJECTED',
+      }),
+      getTestFlightReadyBuilds: async () => [{ buildId: 'new', version: '1.9', buildNumber: '367' }],
+      getBuildSource: async () => ({ found: true, workflowId: 'workflow-1', commitSha: nextSha }),
+      selectBuildForVersion: async (_id, build) => calls.push(build),
+      submitForReview: async () => calls.push('submitted'),
+    });
+    const github = createGitHub({ getProductionHead: () => nextSha, getReleaseTagCommit: async () => releasedSha });
+    await runDeployCheck(asc, github, false);
+    await runDeployCheck(asc, github, false);
+    assert.deepEqual(calls, ['started', 'new', 'submitted']);
+  });
 });

@@ -42,3 +42,26 @@ test('fork PRs can use an Apple PR relationship and never use a same-named upstr
   const preview = await runManagedBuildTrigger(provider, github, intent, true);
   assert.equal(preview.pullRequestId, 'apple-pr');
 });
+
+test('replayed production pushes cannot rebuild a released or unverifiable source', async () => {
+  const sha = 'a'.repeat(40);
+  const production = { purpose: 'production', workflowId: 'release', branch: 'main', commitSha: sha };
+  const asc = {
+    getLiveProductionBuild: async () => ({ live: true, version: '1.8', buildNumber: '360', buildId: 'live' }),
+    getBuildSource: async () => ({ found: false }),
+    getWorkflowBranchReference: async () => ({ id: 'ref' }),
+    getWorkflowRunStatus: async () => ({ found: false }),
+    startWorkflowBuild: async () => assert.fail('must not rebuild the live release'),
+  };
+  const provider = new XcodeCloudBuildProvider(asc);
+  const github = { getBranchHead: () => sha, getReleaseTagCommit: async () => sha };
+  assert.deepEqual(await runManagedBuildTrigger(provider, github, production), {
+    action: 'superseded', reason: 'already_live',
+  });
+  github.getReleaseTagCommit = async () => null;
+  await assert.rejects(runManagedBuildTrigger(provider, github, production, true), {
+    statusCode: 503, retryAfter: 5, beforeBuildStart: true,
+  });
+  github.getReleaseTagCommit = async () => 'b'.repeat(40);
+  assert.equal((await runManagedBuildTrigger(provider, github, production, true)).action, 'would_start');
+});

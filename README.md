@@ -17,7 +17,7 @@ Automated iOS App Store deployment and release sync. Monitors TestFlight builds 
 
 3. **Closed PR Cleanup** - Expires TestFlight builds from feature branches after their PR is merged or closed against the configured beta branch. Builds from the beta or production branch and builds selected for an App Store version are always protected.
 
-4. **Missed Trigger Recovery** - Optionally starts the configured production Xcode Cloud workflow when a merged production PR has no build run. Active and completed runs are detected first so the five-minute cron cannot create duplicates.
+4. **Missed Trigger Recovery** - Optionally starts the configured production Xcode Cloud workflow when a merged production PR has no build run. Before starting a production branch build or submitting its binary, the service checks the commit of the live App Store version. It resolves the release tag (for example, `v1.8-360`) or looks up the exact App Store build ID if release sync has not tagged it yet. An already-live commit stays released even after Xcode Cloud removes its run history. If neither source can be verified, production work waits for a later check. Release sync can still create the missing tag.
 
 5. **Managed Build Triggering** - Converts a provider-neutral build intent into
    an Xcode Cloud build, reusing an existing run for the same workflow and

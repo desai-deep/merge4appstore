@@ -2052,3 +2052,11 @@ test('an active run of the requested commit with missing source identity holds t
   attributes.sourceCommit = 'different';
   assert.deepEqual(await lookup(), { found: false, unknownActiveBranchRun: null });
 });
+
+test('malformed live release responses are distinct from an app awaiting its first release', async () => {
+  const api = new AppStoreConnectAPI('key', 'issuer', '');
+  api.getAppStoreVersions = async () => ({});
+  await assert.rejects(api.getLiveProductionBuild(), /Invalid App Store version list/);
+  api.getAppStoreVersions = async () => ({ data: [] });
+  assert.equal((await api.getLiveProductionBuild()).live, false);
+});
