@@ -362,12 +362,15 @@ async function main() {
       }
     }
 
-    // Run deploy check
+    // Release sync can still record and tag the live version when the
+    // production source lookup fails. Preserve the error for the caller.
+    let liveLookupError;
     if (['deploy', 'all', 'reconcile'].includes(mode)) {
       const automation = selectAutomation('deploy');
       if (automation.enabled) {
         const { asc, github } = await createClients();
         await runDeployCheck(asc, github, DRY_RUN, {
+          onLiveLookupFailure: error => { liveLookupError = error; },
           productionPullRequests: repositoryProfile?.build?.production_pr_builds === true,
           metadataPath: automation.metadataPath,
           reconcileMetadata: process.env.RECONCILE_METADATA === 'true',
@@ -398,6 +401,8 @@ async function main() {
         });
       }
     }
+
+    if (liveLookupError) throw liveLookupError;
 
     const shouldRunExpiration = mode === 'expire'
       || (mode === 'all' && (repositoryProfile || CONFIG.expireMergedBuilds));

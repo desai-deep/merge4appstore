@@ -937,7 +937,7 @@ test('a different build of the live commit cannot be submitted even on a metadat
         selectBuildForVersion: async () => calls.push('selected'),
         submitForReview: async () => calls.push('submitted'),
       });
-      const github = createGitHub({ getReleaseTagCommit: async () => releasedSha });
+      const github = createGitHub({ getProductionHead: () => releasedSha, getReleaseTagCommit: async () => releasedSha });
       await runDeployCheck(asc, github, false, { reconcileMetadata });
       assert.deepEqual(calls, ['duplicate']);
     }
@@ -997,4 +997,38 @@ test('a new merge can still recover and submit after withdrawal of a duplicate',
     await runDeployCheck(asc, github, false);
     assert.deepEqual(calls, ['started', 'new', 'submitted']);
   });
+});
+
+test('a late duplicate can only be bypassed by a candidate from the current production head', async () => {
+  await withWorkflowId('workflow-1', async () => {
+    const nextSha = 'b'.repeat(40);
+    for (const reconcileMetadata of [true, false]) {
+      const commits = { duplicate: releasedSha, stale: 'c'.repeat(40), current: nextSha };
+      const selected = [];
+      const asc = createASC({
+        getLiveProductionBuild: async () => liveBuild,
+        getTestFlightReadyBuilds: async () => Object.keys(commits).map((buildId, index) => ({
+          buildId, version: '1.9', buildNumber: String(369 - index),
+        })),
+        getBuildSource: async id => ({ found: true, commitSha: commits[id], workflowId: 'workflow-1' }),
+        selectBuildForVersion: async (_id, build) => selected.push(build),
+      });
+      const github = createGitHub({ getProductionHeadAsync: async () => nextSha, getReleaseTagCommit: async () => releasedSha });
+      await runDeployCheck(asc, github, false, { reconcileMetadata });
+      assert.deepEqual(selected, ['current']);
+    }
+  });
+});
+
+test('a combined run can defer the lookup error without allowing production work', async () => {
+  const calls = [];
+  const failure = new Error('GitHub unavailable');
+  const asc = createASC({
+    getLiveProductionBuild: async () => liveBuild,
+    getTestFlightReadyBuilds: async () => assert.fail('must not inspect candidates'),
+    startWorkflowBuild: async () => assert.fail('must not start a build'),
+  });
+  const github = createGitHub({ getReleaseTagCommit: async () => { throw failure; } });
+  await runDeployCheck(asc, github, false, { onLiveLookupFailure: error => calls.push(error) });
+  assert.deepEqual(calls, [failure]);
 });
